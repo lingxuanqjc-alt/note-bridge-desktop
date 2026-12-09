@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,9 +33,15 @@ class AppPaths:
     @classmethod
     def default(cls) -> AppPaths:
         override = os.environ.get("NOTE_BRIDGE_DATA_DIR")
-        base = (
-            Path(override) if override else Path(os.environ.get("LOCALAPPDATA", Path.home())) / "NoteBridge"
-        )
+        if override:
+            base = Path(override)
+        elif sys.platform == "linux":
+            data_home = Path(os.environ.get("XDG_DATA_HOME", ""))
+            if not data_home.is_absolute():
+                data_home = Path.home() / ".local" / "share"
+            base = data_home / "note-bridge"
+        else:
+            base = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "NoteBridge"
         return cls(base.resolve())
 
     @property
@@ -54,5 +61,6 @@ class AppPaths:
         return self.root / "reports"
 
     def prepare(self) -> None:
-        for path in (self.root, self.resources, self.logs, self.reports):
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700 if sys.platform == "linux" else 0o777)
+        for path in (self.resources, self.logs, self.reports):
             path.mkdir(parents=True, exist_ok=True)

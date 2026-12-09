@@ -57,6 +57,35 @@ def test_42_local_directions_resume_without_duplicate_creation(tmp_path, source,
     assert note.model_dump() == before, "迁移只能新增目标内容，不能改动来源"
 
 
+def test_finished_report_releases_runner_before_window_notification_returns(tmp_path):
+    store = Store(tmp_path / "state.sqlite")
+    notifying = threading.Event()
+    release = threading.Event()
+    notified = []
+
+    def emit(report):
+        if report["operation"] == "fetch" and report["status"] == TaskStatus.SUCCEEDED:
+            notified.append(report)
+            notifying.set()
+            release.wait(5)
+
+    runner = TaskRunner(store, emit)
+    read = runner.start("fetch", lambda ctx: ctx.update(completed=1, total=1, succeeded=1))
+    first_worker = runner._thread
+    try:
+        assert notifying.wait(3)
+        assert first_worker.is_alive()
+        assert len(notified) == 1 and notified[0]["finished_at"]
+        assert store.task(read.id).finished_at == notified[0]["finished_at"]
+        assert not runner.busy
+        runner.start("migrate", lambda ctx: None)
+        runner.join(3)
+        assert runner.current().operation == "migrate" and runner.current().status == TaskStatus.SUCCEEDED
+    finally:
+        release.set()
+        first_worker.join(3)
+
+
 def test_uncertain_write_is_persisted_and_never_retried(tmp_path):
     store, target = Store(tmp_path / "state.sqlite"), MemoryTarget(PlatformId.WPS)
     note = make_note()

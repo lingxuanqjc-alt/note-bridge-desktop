@@ -4,7 +4,7 @@ export type TaskStatus = 'queued' | 'running' | 'succeeded' | 'partial' | 'faile
 export interface PlatformState {
   id: PlatformId; logged_in: boolean; logging_in: boolean; count: number; complete: boolean;
   capability: string; message?: string;
-  login_open?: boolean;
+  login_open?: boolean; login_verified?: boolean; login_error?: string | null;
 }
 export interface TaskReport {
   id: string; operation: string; status: TaskStatus; stage: string; completed: number; total: number;
@@ -13,13 +13,15 @@ export interface TaskReport {
 }
 export interface AppState {
   name: string; version: string; platforms: PlatformState[]; current_task: TaskReport | null;
+  native_window_controls?: boolean;
   has_export: boolean; release_channel: 'stable' | 'preview'; release_ready: boolean;
 }
 export interface MigrationPreview {
   token: string; source: PlatformId; target: PlatformId; total: number;
   write_available: boolean; blocked_reason: string;
+  reimport_available?: boolean;
   items: {id: string; title: string; summary: string; compatible: boolean; reason: string;
-    code: string; already_migrated: boolean; warnings: string[]}[];
+    code: string; already_migrated: boolean; reimport_error?: string; warnings: string[]}[];
 }
 export interface MigrationReview {
   source: PlatformId; target: PlatformId; cloud_checked: false;

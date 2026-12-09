@@ -34,6 +34,43 @@ powershell -ExecutionPolicy Bypass -File scripts/setup.ps1
 
 日常启动不需要运行开发服务器。应用默认将缓存和任务报告放在 `%LOCALAPPDATA%\NoteBridge`；`NOTE_BRIDGE_DATA_DIR` 可为本地开发测试指定独立数据目录。登录会话只在本次运行中使用，不会写入项目缓存或导出文件。
 
+## Linux 运行
+
+- 系统 Python 3.13 或 3.14，能导入系统的 PyGObject 绑定
+- GTK 3 和 WebKitGTK 4.1（2.42 或更新版本）
+- uv、Node.js 22.12 或更新版本，以及 npm
+
+Debian 上可安装系统图形依赖。
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+```
+
+安装 uv、Node.js 和 npm 后，在项目根目录准备环境并启动。[uv 安装说明](https://docs.astral.sh/uv/getting-started/installation/)
+
+```bash
+./scripts/setup-linux.sh
+./启动笔记互迁.sh
+```
+
+准备脚本按锁文件安装依赖，使用系统 Python 创建可访问 GTK 绑定的 `.venv`，并构建 `ui/dist`。可用 `PYTHON=/path/to/python3 ./scripts/setup-linux.sh` 指定解释器。已有使用其他解释器创建的 `.venv` 时，先移到别处再运行准备脚本。
+
+日常启动直接运行脚本或双击已有的桌面快捷方式。应用数据默认保存在 `${XDG_DATA_HOME:-$HOME/.local/share}/note-bridge`。本地测试可通过 `NOTE_BRIDGE_DATA_DIR` 指定独立的数据目录。每个平台的登录窗口使用独立的临时 WebKit 会话。
+
+### Linux 检查与构建
+
+```bash
+./启动笔记互迁.sh --check
+./启动笔记互迁.sh --smoke-test
+.venv/bin/python -m pytest -q
+.venv/bin/ruff check src tests
+npm run build --prefix ui
+```
+
+`--check` 检查界面资源。`--smoke-test` 启动真实窗口，验证界面和桌面桥接后退出，无需云端账号。
+
+界面回归使用合成数据。`scripts/ui-evidence.cjs`、`tests/test_migration_progress_ui.cjs` 和 `tests/test_receipt_review_ui.cjs` 需要 Playwright 与本机 Chromium，可用 `PLAYWRIGHT_MODULE_PATH` 和 `CHROME_PATH` 指定路径。迁移进度测试可额外通过 `REFERENCE_GEOMETRY_PATH` 加载几何对照数据。
+
 ## 验证与构建
 
 ```powershell

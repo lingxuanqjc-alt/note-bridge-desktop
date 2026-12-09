@@ -46,7 +46,7 @@ class SyntheticWindow:
     def __init__(self, platform, value="synthetic-private-session"):
         self.platform, self.value = platform, value
         self.url = SPECS[platform].login_url
-        self.events = SimpleNamespace(shown=Event(), closed=Event())
+        self.events = SimpleNamespace(shown=Event(), closed=Event(), before_show=Event())
         self.closed = self.hidden = False
         self.captures = 0
 
@@ -82,10 +82,16 @@ def synthetic_worker(platform, profile, connection, cleanup_delay=0):
     window = SyntheticWindow(platform, Path(profile).name)
 
     def start(func, **options):
-        assert options == {"gui": "edgechromium", "debug": False, "private_mode": True,
-                           "storage_path": profile}
-        assert isinstance(window.menu[0], Menu) and window.menu[0].title == "页面"
-        assert [item.title for item in window.menu[0].items] == ["刷新当前页面", "重新打开官网"]
+        linux = sys.platform == "linux"
+        assert options == {"gui": "gtk" if linux else "edgechromium", "debug": False,
+                           "private_mode": True, "storage_path": None if linux else profile}
+        if linux:
+            assert window.events.before_show.handlers
+            assert sys.modules["webview"].settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] is False
+            window.events.before_show.set()
+        else:
+            assert isinstance(window.menu[0], Menu) and window.menu[0].title == "页面"
+            assert [item.title for item in window.menu[0].items] == ["刷新当前页面", "重新打开官网"]
         window.events.shown.set()
         func()
         assert window.events.closed.wait(8)
@@ -99,7 +105,9 @@ def synthetic_worker(platform, profile, connection, cleanup_delay=0):
         assert options["url"] == SPECS[platform].login_url and options["js_api"] is None
         return window
 
-    sys.modules["webview"] = SimpleNamespace(create_window=create, start=start)
+    sys.modules["webview"] = SimpleNamespace(create_window=create, start=start, settings={})
+    module._configure_gtk_login = lambda window, menu: window
+    module._gtk_snapshot = module._snapshot
     # Frozen Windows apps need neither a console nor stdout for the session channel.
     sys.stdin = sys.stdout = sys.stderr = None
     REAL_WORKER(platform, profile, connection)
@@ -155,6 +163,40 @@ def test_untrusted_page_does_not_read_any_cookie(url):
     with pytest.raises(BridgeError, match="官方窗口") as error:
         module._snapshot(window, PlatformId.OPPO)
     assert error.value.code == "login_incomplete" and window.captures == 0
+
+
+@pytest.mark.parametrize("redirects_away", [False, True])
+def test_gtk_snapshot_accepts_other_official_hosts_and_checks_origin_after_capture(monkeypatch, redirects_away):
+    def cookie(domain, name="synthetic"):
+        return SimpleNamespace(get_name=lambda: name, get_value=lambda: "fixture",
+                               get_domain=lambda: domain, get_path=lambda: "/api", get_secure=lambda: True)
+
+    cookies = [
+        cookie("account.wps.cn"), cookie(".note-api.wps.cn"), cookie("wps.cn.unrelated.invalid"),
+        cookie("note.wps.cn", "expires"),
+    ]
+
+    def collect(cancellable, callback, origin):
+        if redirects_away:
+            browser.get_uri = lambda: "https://unrelated.invalid/"
+        callback(manager, object(), origin)
+
+    manager = SimpleNamespace(get_all_cookies=collect, get_all_cookies_finish=lambda request: cookies)
+    context = SimpleNamespace(get_cookie_manager=lambda: manager)
+    browser = SimpleNamespace(get_uri=lambda: "https://note.wps.cn/?secret=fixture",
+                              get_context=lambda: context, is_loading=lambda: False)
+    monkeypatch.setitem(sys.modules, "gi.repository", SimpleNamespace(
+        GLib=SimpleNamespace(idle_add=lambda callback: callback())))
+
+    if redirects_away:
+        with pytest.raises(BridgeError) as error:
+            module._gtk_snapshot(browser, PlatformId.WPS)
+        assert error.value.code == "login_incomplete"
+    else:
+        snapshot = module._gtk_snapshot(browser, PlatformId.WPS)
+        assert snapshot["origin"] == "https://note.wps.cn"
+        assert {row["domain"] for row in snapshot["cookies"]} == {"account.wps.cn", ".note-api.wps.cn"}
+        assert all(row["path"] == "/api" and row["secure"] for row in snapshot["cookies"])
 
 
 @pytest.mark.parametrize("platform", SPECS)

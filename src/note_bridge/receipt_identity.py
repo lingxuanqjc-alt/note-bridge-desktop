@@ -20,7 +20,7 @@ def migration_identity(note: NoteDocument, target: Provider) -> dict[str, str]:
                              target.spec.id, target.account_id), strict=True))
 
 
-def identity_key(identity: dict[str, str]) -> str:
+def identity_key(identity: dict[str, str], reimport_id: str | None = None) -> str:
     # Keep the exact original serialization so existing receipt keys remain valid.
     if (not isinstance(identity, dict) or set(identity) != set(FIELDS)
             or any(not isinstance(identity[name], str) or not identity[name] for name in FIELDS)
@@ -28,8 +28,11 @@ def identity_key(identity: dict[str, str]) -> str:
         raise ValueError("Incomplete migration identity")
     PlatformId(identity["source_platform"])
     PlatformId(identity["target_platform"])
-    return hashlib.sha256(json.dumps([identity[name] for name in FIELDS], ensure_ascii=False).encode()).hexdigest()
+    values = [identity[name] for name in FIELDS]
+    if reimport_id is not None:
+        values.extend(("reimport", reimport_id))
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
-def receipt_key(note: NoteDocument, target: Provider) -> str:
-    return identity_key(migration_identity(note, target))
+def receipt_key(note: NoteDocument, target: Provider, reimport_id: str | None = None) -> str:
+    return identity_key(migration_identity(note, target), reimport_id)

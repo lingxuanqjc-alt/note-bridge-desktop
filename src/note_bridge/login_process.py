@@ -6,12 +6,16 @@ import json
 import logging
 import multiprocessing
 import os
+import sys
 import threading
+import time
 import uuid
-from http.cookies import CookieError, SimpleCookie
+from concurrent.futures import Future
+from http.cookies import CookieError, Morsel, SimpleCookie
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .desktop import gtk_runtime
 from .errors import BridgeError
 from .models import PLATFORM_NAMES, PlatformId
 from .providers.base import SPECS
@@ -24,8 +28,13 @@ CHILD_EXIT_GRACE = 8
 MAX_MESSAGE = 4 * 1024 * 1024
 ERRORS = {
     "login_incomplete": "请先在官方窗口完成登录并进入笔记页面。",
+    "login_page_loading": "官方页面仍在加载。请等笔记页面打开后再检查账号。",
     "login_window_closed": "登录窗口已关闭，请重新打开官方登录。",
-    "login_start_failed": "官方登录窗口启动失败，请确认 WebView2 Runtime 可用后重试。",
+    "login_start_failed": (
+        "官方登录窗口启动失败，请确认 GTK 3 和 WebKitGTK 4.1（2.42 或更高版本） 可用后重试。"
+        if sys.platform == "linux"
+        else "官方登录窗口启动失败，请确认 WebView2 Runtime 可用后重试。"
+    ),
     "login_timeout": "登录窗口响应超时，已关闭本次窗口，请重新打开官方登录。",
     "login_protocol_error": "登录窗口通信未完成，已清除本次会话，请重新登录。",
     "login_capture_failed": "未能读取官方登录状态，请进入笔记页面后重试。",
@@ -48,12 +57,17 @@ def _receive(connection):
     return result
 
 
+def _official_origin(url, domains):
+    parsed = urlparse(url or "")
+    if parsed.scheme != "https" or not host_matches(parsed.hostname or "", domains):
+        raise _error("login_incomplete")
+    return f"https://{parsed.hostname}"
+
+
 def _snapshot(window, platform):
     """Return only this official platform's cookies, never a page URL or browser dump."""
     spec = SPECS[platform]
-    url = urlparse(window.get_current_url() or "")
-    if url.scheme != "https" or not host_matches(url.hostname or "", spec.domains):
-        raise _error("login_incomplete")
+    origin = _official_origin(window.get_current_url(), spec.domains)
     jars = window.get_cookies()
     try:
         rows = []
@@ -63,11 +77,61 @@ def _snapshot(window, platform):
                 if domain and host_matches(domain.lstrip("."), spec.domains):
                     rows.append({"name": morsel.key, "value": morsel.value, "domain": domain,
                                  "path": morsel["path"] or "/", "secure": bool(morsel["secure"])})
-        return {"origin": f"https://{url.hostname}", "cookies": rows}
+        return {"origin": origin, "cookies": rows}
     finally:
         for jar in jars:
             jar.clear()
         jars.clear()
+
+
+def _gtk_snapshot(browser, platform):
+    from gi.repository import GLib
+
+    domains = SPECS[platform].domains
+    result = Future()
+    load_deadline = time.monotonic() + 10
+
+    def received(manager, request, origin):
+        try:
+            if _official_origin(browser.get_uri(), domains) != origin:
+                raise _error("login_incomplete")
+            rows = []
+            for cookie in manager.get_all_cookies_finish(request):
+                domain = cookie.get_domain()
+                if not domain or not host_matches(domain.lstrip("."), domains):
+                    continue
+                name, value = cookie.get_name(), cookie.get_value()
+                if not isinstance(name, str) or not isinstance(value, str):
+                    continue
+                try:
+                    # WebKit accepts names that SimpleCookie reserves as attributes.
+                    Morsel().set(name, "", "")
+                except CookieError:
+                    continue
+                rows.append({
+                    "name": name, "value": value, "domain": domain,
+                    "path": cookie.get_path() or "/", "secure": cookie.get_secure(),
+                })
+            result.set_result({"origin": origin, "cookies": rows})
+        except Exception as error:
+            result.set_exception(error)
+
+    def collect():
+        try:
+            uri = browser.get_uri()
+            if browser.is_loading() or not uri or uri == "about:blank":
+                if time.monotonic() >= load_deadline:
+                    raise _error("login_page_loading")
+                GLib.timeout_add(100, collect)
+                return
+            origin = _official_origin(uri, domains)
+            # Accounts and note APIs can use other official hosts and paths in this private context.
+            browser.get_context().get_cookie_manager().get_all_cookies(None, received, origin)
+        except Exception as error:
+            result.set_exception(error)
+
+    GLib.idle_add(collect)
+    return result.result(timeout=COMMAND_TIMEOUT - 1)
 
 
 def _login_menu(window, platform, stopped):
@@ -92,6 +156,41 @@ def _login_menu(window, platform, stopped):
                          MenuAction("重新打开官网", lambda: navigate(reopen=True))])]
 
 
+def _configure_gtk_login(window, menu):
+    Gtk = gtk_runtime()
+    from gi.repository import WebKit2
+
+    native = window.native
+    # The WebKit context is ephemeral. Allow pages to use local storage within this login.
+    browser = native.get_child().get_child()
+    if isinstance(browser, Gtk.Viewport):
+        browser = browser.get_child()
+    browser.get_settings().set_enable_html5_local_storage(True)
+
+    def open_popup(opener, action):
+        uri = action.get_request().get_uri()
+        if uri != "about:blank" and urlparse(uri or "").scheme != "https":
+            return None
+        # Sign-in pages can return to their opener through window.opener.
+        popup = WebKit2.WebView.new_with_related_view(opener)
+        dialog = Gtk.Window(title="官方登录", transient_for=native, destroy_with_parent=True)
+        dialog.set_default_size(720, 680)
+        dialog.add(popup)
+        popup.connect("ready-to-show", lambda _: dialog.show_all())
+        popup.connect("close", lambda _: dialog.destroy())
+        return popup
+
+    browser.connect("create", open_popup)
+    header = Gtk.HeaderBar(title=window.title, show_close_button=True)
+    for action in menu[0].items:
+        button = Gtk.Button(label=action.title)
+        button.connect("clicked", lambda _, action=action: threading.Thread(
+            target=action.function, daemon=True).start())
+        header.pack_start(button)
+    native.set_titlebar(header)
+    return browser
+
+
 def _login_worker(platform, profile, connection):
     """Child entry point: no provider, application API, stdout session or cloud job."""
     # These overrides could otherwise select a shared/existing browser profile.
@@ -100,7 +199,13 @@ def _login_worker(platform, profile, connection):
     stopped = threading.Event()
     send_lock = threading.Lock()
     window = None
+    browser = None
+    linux = sys.platform == "linux"
     exit_timer = None
+
+    def configure_gtk():
+        nonlocal browser
+        browser = _configure_gtk_login(window, menu)
 
     def emit(message):
         with send_lock:
@@ -142,7 +247,7 @@ def _login_worker(platform, profile, connection):
                 result = None
                 try:
                     if action == "snapshot":
-                        result = _snapshot(window, platform)
+                        result = _gtk_snapshot(browser, platform) if linux else _snapshot(window, platform)
                     elif action == "show":
                         window.show()
                     else:
@@ -160,7 +265,7 @@ def _login_worker(platform, profile, connection):
             close()
 
     def ready():
-        if not window.events.shown.wait(START_TIMEOUT):
+        if not window.events.shown.wait(START_TIMEOUT) or (linux and browser is None):
             emit({"event": "failed", "code": "login_start_failed"})
             close()
             return
@@ -176,11 +281,27 @@ def _login_worker(platform, profile, connection):
         window = webview.create_window(f"{PLATFORM_NAMES[platform]} · 官方登录",
                                        url=SPECS[platform].login_url, js_api=None,
                                        width=1100, height=780, min_size=(800, 600), text_select=True)
-        window.menu = _login_menu(window, platform, stopped)
+        menu = _login_menu(window, platform, stopped)
+        if linux and platform == PlatformId.XIAOMI:
+            from webview.menu import MenuAction
+
+            def check_account():
+                if not stopped.is_set():
+                    try:
+                        emit({"event": "check", "platform": platform})
+                    except (OSError, ValueError):
+                        close()
+
+            menu[0].items.append(MenuAction("检查账号并返回", check_account))
+        if linux:
+            webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
+            window.events.before_show += configure_gtk
+        else:
+            window.menu = menu
         window.events.closed += stopped.set
         threading.Thread(target=watch_parent, daemon=True).start()
-        webview.start(func=ready, gui="edgechromium", debug=False, private_mode=True,
-                      storage_path=profile)
+        webview.start(func=ready, gui="gtk" if linux else "edgechromium", debug=False,
+                      private_mode=True, storage_path=None if linux else profile)
     except Exception:
         try:
             emit({"event": "failed", "code": "login_start_failed"})
@@ -196,9 +317,11 @@ def _login_worker(platform, profile, connection):
 class LoginProcess:
     """A single platform window with bounded RPC and independent native lifetime."""
 
-    def __init__(self, platform: PlatformId, root: Path, on_closed=None):
+    def __init__(self, platform: PlatformId, root: Path, on_closed=None, on_check=None):
         self.platform = PlatformId(platform)
         self._on_closed = on_closed
+        self._on_check = on_check
+        self._check_notification = threading.Lock()
         self._ready, self._closed = threading.Event(), threading.Event()
         self._state_lock, self._send_lock = threading.Lock(), threading.Lock()
         self._command_lock, self._close_lock = threading.Lock(), threading.Lock()
@@ -224,6 +347,12 @@ class LoginProcess:
     def closed(self):
         return self._closed.is_set()
 
+    def _notify_check(self):
+        try:
+            self._on_check(self)
+        finally:
+            self._check_notification.release()
+
     def _read(self):
         try:
             if not self._connection.poll(START_TIMEOUT):
@@ -233,6 +362,9 @@ class LoginProcess:
                 message = _receive(self._connection)
                 if message == {"event": "ready", "platform": self.platform}:
                     self._ready.set()
+                elif message == {"event": "check", "platform": self.platform} and self._on_check:
+                    if self._check_notification.acquire(blocking=False):
+                        threading.Thread(target=self._notify_check, daemon=True).start()
                 elif message.get("event") == "failed":
                     self._failure = "login_start_failed"
                     break
@@ -254,7 +386,6 @@ class LoginProcess:
             with self._state_lock:
                 if self._pending is not None:
                     self._pending["event"].set()
-            self._connection.close()
             self.destroy()
             if self._on_closed is not None:
                 try:
@@ -354,4 +485,5 @@ class LoginProcess:
                     self._process.terminate()
                     self._process.join(1)
             self._closed.set()
-            self._connection.close()
+            with self._send_lock:
+                self._connection.close()

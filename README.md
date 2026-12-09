@@ -6,6 +6,7 @@
 <p align="center">七平台云端互迁 · 四种格式导出 · 免费开源</p>
 <p align="center">
   <a href="https://github.com/lingxuanqjc-alt/note-bridge-desktop/releases/tag/v1.0.0">下载 Windows 版</a> ·
+  <a href="#linux-安装与启动">Linux 安装与启动</a> ·
   <a href="docs/DEMO.md">观看演示</a> ·
   <a href="docs/PROJECT-CASE.md">项目案例</a> ·
   <a href="docs/VERIFICATION.md">验证记录</a> ·
@@ -17,10 +18,11 @@
   <a href="https://github.com/lingxuanqjc-alt/note-bridge-desktop/releases/latest"><img src="https://img.shields.io/github/v/release/lingxuanqjc-alt/note-bridge-desktop?label=%E7%89%88%E6%9C%AC" alt="当前版本"></a>
   <a href="https://github.com/lingxuanqjc-alt/note-bridge-desktop/actions/workflows/ci.yml"><img src="https://github.com/lingxuanqjc-alt/note-bridge-desktop/actions/workflows/ci.yml/badge.svg" alt="Offline checks"></a>
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%2F11%20x64-blue" alt="Windows 10/11 x64">
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Linux-blue" alt="Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-MIT-green" alt="MIT 许可"></a>
 </p>
 
-换了手机品牌，旧笔记却留在原来的云端。笔记互迁是一款 Windows 桌面工具，帮助你选择具体笔记迁入另一个平台，或导出成可以自己保存、阅读和搜索的本地文件。
+换了手机品牌，旧笔记却留在原来的云端。笔记互迁是一款支持 Windows 和 Linux 的桌面工具，帮助你选择具体笔记迁入另一个平台，或导出成可以自己保存、阅读和搜索的本地文件。
 
 支持 **小米、OPPO、vivo、华为备忘录、荣耀、魅族、WPS**。当前版本为 **1.0.0 正式版**，具体支持范围和格式差异见下文。
 
@@ -28,7 +30,7 @@
 
 *真实前端运行截图，使用合成数据与模拟桥接；未连接真实账号或发送云端请求。[查看短演示与边界](docs/DEMO.md)。*
 
-**English:** Note Bridge is a Windows app for exporting notes to TXT, Markdown, HTML or DOCX and migrating selected notes across seven cloud platforms. It preserves source notes and reports format differences and uncertain writes. [Case study](docs/PROJECT-CASE.md#english-summary) · [Validation scope](docs/VERIFICATION.md)
+**English:** Note Bridge is a desktop app for Windows and Linux that exports notes to TXT, Markdown, HTML or DOCX and migrates selected notes across seven cloud platforms. It preserves source notes and reports format differences and uncertain writes. [Case study](docs/PROJECT-CASE.md#english-summary) · [Validation scope](docs/VERIFICATION.md)
 
 <details>
 <summary><strong>目录</strong></summary>
@@ -47,7 +49,7 @@
 
 第一次使用，建议按 **安装 → 先试导出 → 再迁移** 的顺序：导出只需登录来源账号，结果保存在本地，最容易熟悉流程。
 
-1. **下载安装。** 运行 [Windows 安装包](https://github.com/lingxuanqjc-alt/note-bridge-desktop/releases/download/v1.0.0/NoteBridge-1.0.0-setup.exe)，完成后双击桌面“笔记互迁”。需要 Windows 10／11 x64 与 Microsoft WebView2 Runtime；缺少 WebView2 时安装程序会引导前往微软官方页面。
+1. **下载安装。** 运行 [Windows 安装包](https://github.com/lingxuanqjc-alt/note-bridge-desktop/releases/download/v1.0.0/NoteBridge-1.0.0-setup.exe)，完成后双击桌面“笔记互迁”。需要 Windows 10／11 x64 与 Microsoft WebView2 Runtime；缺少 WebView2 时安装程序会引导前往微软官方页面。Linux 用户可按[源码安装步骤](#linux-安装与启动)启动。
 2. **先试导出。** 打开“导出笔记”页：登录来源平台 → 获取笔记 → 选择 TXT／Markdown／HTML／Word 与文件模式 → 导出到本地。
 3. **再做迁移。** 打开“迁移笔记”页，登录迁出、迁入双方账号 → 点击“开始迁移” → 勾选笔记 → 点击“确认迁移 N 条”。完成后到目标端核对正文、图片与分组。
 
@@ -64,6 +66,8 @@
 
 ## 下载与启动
 
+### Windows 安装与启动
+
 **系统要求：Windows 10／11 x64，Microsoft WebView2 Runtime。**
 
 | 下载文件 | 使用方式 |
@@ -75,6 +79,27 @@
 便携版请保留解压后的完整目录。安装程序检测到缺少 WebView2 时，会引导前往微软官方页面。
 
 [下载与文件校验](docs/DOWNLOAD.md) · [查看版本说明](https://github.com/lingxuanqjc-alt/note-bridge-desktop/releases/tag/v1.0.0)
+
+### Linux 安装与启动
+
+需要 Linux 图形桌面、系统 Python 3.13 或 3.14、GTK 3、WebKitGTK 4.1（2.42 或更新版本）、uv、Node.js 22.12 或更新版本，以及 npm。
+
+在 Debian 上安装图形依赖。
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+```
+
+准备好 uv、Node.js 和 npm 后，在项目目录运行。
+
+```bash
+./scripts/setup-linux.sh
+./启动笔记互迁.sh
+```
+
+以后可直接运行启动脚本。已有桌面快捷方式时，可双击「笔记互迁」。本地数据默认保存在 `${XDG_DATA_HOME:-$HOME/.local/share}/note-bridge`。
+
+环境配置和自检命令见[开发说明](README-development.md#linux-运行)。
 
 ## 开始迁移
 

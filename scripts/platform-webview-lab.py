@@ -146,10 +146,11 @@ class SessionLab:
                                         "path": morsel["path"] or "/", "secure": bool(morsel["secure"])})
             payload = json.dumps({"platform": self.platform, "action": action, "cookies": cookies})
             result = {"status": "failed", "code": "worker_start"}
+            python = self.root / ".venv/Scripts/python.exe" if os.name == "nt" else sys.executable
             worker = subprocess.Popen(
-                [str(self.root / ".venv/Scripts/python.exe"), str(self.root / "scripts/probe-session.py")],
+                [str(python), str(self.root / "scripts/probe-session.py")],
                 cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW,
+                text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 env={**os.environ, "PYTHONUTF8": "1"},
             )
             result = {"status": "needs_review", "code": "worker_result"}

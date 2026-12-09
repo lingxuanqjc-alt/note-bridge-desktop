@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import sys
 import threading
 from pathlib import Path
 from typing import Literal
@@ -12,6 +13,7 @@ from typing import Literal
 from pydantic import ValidationError
 
 from . import __release_channel__, __version__
+from .desktop import open_folder
 from .errors import BridgeError
 from .exporter import Exporter, package_export
 from .login_process import LoginProcess
@@ -44,6 +46,7 @@ class MigrationDirection(Model):
 class MigrateRequest(MigrationDirection):
     note_ids: list[str] | None = None
     preview_token: str | None = None
+    reimport: bool = False
 
 
 def api(function):
@@ -82,6 +85,7 @@ class Bridge:
         self._providers = {key: PendingProvider(spec) for key, spec in SPECS.items()}
         self._login_windows = {}
         self._login_errors = {}
+        self._login_verified = set()
         self._checking = set()
         self._mutex = threading.RLock()
         self._maximized = False
@@ -142,6 +146,8 @@ class Bridge:
                         "logged_in": bool(provider.account_id),
                         "logging_in": key in self._checking,
                         "login_open": key in self._login_windows,
+                        "login_error": self._login_errors.get(key),
+                        "login_verified": key in self._login_verified,
                         **snapshot,
                         "capability": "experimental" if provider.read_supported else "pending",
                         "message": self._login_errors.get(key, provider.spec.note),
@@ -154,6 +160,7 @@ class Bridge:
                 "release_channel": __release_channel__,
                 "platforms": states,
                 "current_task": current.model_dump(mode="json") if current else None,
+                "native_window_controls": sys.platform == "linux",
                 "has_export": bool(self._last_export and self._last_export.is_dir()),
                 # Preserve the original full-matrix acceptance status independently of branding.
                 "release_ready": False,
@@ -167,40 +174,70 @@ class Bridge:
             if self._closed:
                 raise BridgeError("application_closed", "软件已关闭，请重新启动。")
             existing = self._login_windows.get(key)
+            if key not in self._checking:
+                self._login_errors.pop(key, None)
+                self._login_verified.discard(key)
             if not existing:
                 def closed(window, code):
                     with self._mutex:
                         if self._login_windows.get(key) is window:
                             self._login_windows.pop(key, None)
-                            if code:
-                                self._login_errors[key] = login_error(code).message
+                            if code or key not in self._login_verified:
+                                self._login_errors[key] = login_error(code or "login_window_closed").message
 
+                options = {}
+                if sys.platform == "linux" and key == PlatformId.XIAOMI:
+                    options["on_check"] = self._check_xiaomi_from_window
                 # Each native process owns a private profile; opening another platform cannot clear it.
-                self._login_windows[key] = LoginProcess(key, self._paths.root, on_closed=closed)
-                self._login_errors.pop(key, None)
+                self._login_windows[key] = LoginProcess(key, self._paths.root, on_closed=closed, **options)
         if existing:
             existing.show()
         return {"started": True}
 
-    @api
+    def _check_xiaomi_from_window(self, window):
+        key = PlatformId.XIAOMI
+        result = self._complete_login(key, expected_window=window)
+        if not result["ok"] and result["error"]["code"] != "login_busy":
+            with self._mutex:
+                if self._login_windows.get(key) is window:
+                    self._login_errors[key] = result["error"]["message"]
+        if self._window and self._window.native:
+            from gi.repository import GLib
+
+            GLib.idle_add(self._window.native.present)
+
     def complete_login(self, platform: str):
+        return self._complete_login(platform)
+
+    @api
+    def _complete_login(self, platform: str, *, expected_window=None):
         key = PlatformId(platform)
         with self._mutex:
             self._ensure_idle()
             window = self._login_windows.get(key)
-            if not window:
+            if not window or (expected_window is not None and window is not expected_window):
                 raise BridgeError("login_cancelled", "登录窗口已关闭，请重新打开官方登录。")
             if key in self._checking:
                 raise BridgeError("login_busy", "正在检查登录状态。")
             self._checking.add(key)
+            self._login_errors.pop(key, None)
+            self._login_verified.discard(key)
             # Clear the old identity before collecting a possibly different account's session.
             self._providers[key].close()
         provider = None
         accepted = False
         jars = []
+        diagnostic = {"stage": "capture"} if key == PlatformId.XIAOMI and sys.platform == "linux" else None
         try:
             jars = window.capture_session()
             provider = create_provider(key, jars, self._paths.resources)
+            if diagnostic is not None:
+                diagnostic.update(
+                    stage="verify",
+                    identity_cookie_present=any("userId" in jar for jar in jars),
+                    identity_unambiguous=bool(provider.transport.cookie("userId")),
+                    session_cookie_present=any("serviceToken" in jar for jar in jars),
+                )
             account = provider.probe()
             provider.account_id = account
             window.hide()
@@ -211,13 +248,25 @@ class Bridge:
                     raise login_error("login_window_closed")
                 self._providers[key] = provider
                 self._login_errors.pop(key, None)
+                self._login_verified.add(key)
                 accepted = True
+            if diagnostic is not None:
+                diagnostic["stage"] = "confirmed"
             return {"logged_in": True}
         except BridgeError as error:
+            if diagnostic is not None:
+                diagnostic["reason"] = error.code
             with self._mutex:
                 self._login_errors[key] = error.message
             raise
         finally:
+            if diagnostic is not None:
+                try:
+                    (self._paths.logs / "xiaomi-login-check.json").write_text(
+                        json.dumps(diagnostic), encoding="utf-8"
+                    )
+                except OSError:
+                    pass
             for jar in jars:
                 jar.clear()
             jars.clear()
@@ -233,7 +282,9 @@ class Bridge:
             self._ensure_idle()
             if key in self._checking:
                 raise BridgeError("login_busy", "请等待当前账号检查结束。")
-            window = self._login_windows.get(key)
+            window = self._login_windows.pop(key, None)
+            self._login_errors.pop(key, None)
+            self._login_verified.discard(key)
             self._providers[key].close()
         if window:
             window.destroy()
@@ -302,6 +353,8 @@ class Bridge:
         request = MigrateRequest.model_validate(payload)
         if request.source == request.target:
             raise BridgeError("same_platform", "请选择两个不同的平台。")
+        if request.reimport and request.note_ids is None:
+            raise BridgeError("invalid_selection", "重新导入需要选中笔记并确认。")
         if (request.note_ids is None) != (request.preview_token is None):
             raise BridgeError("invalid_selection", "所选笔记需要对应的完整预检记录。")
         with self._mutex:
@@ -316,6 +369,18 @@ class Bridge:
                 notes, excluded = selection.select(
                     request.preview_token, request.note_ids, source, target, self._store
                 )
+                reimport_notes = frozenset()
+                if request.reimport:
+                    if not selection.reimport_available:
+                        raise BridgeError("reimport_unavailable", "此迁移方向暂不支持重新导入。")
+                    chosen = {note.source_id for note in notes}
+                    repeats = [item for item in selection.items if item["id"] in chosen and item["already_migrated"]]
+                    if not repeats:
+                        raise BridgeError("invalid_selection", "请选中至少一条已迁入的笔记。")
+                    blocked = next((item["reimport_error"] for item in repeats if item["reimport_error"]), None)
+                    if blocked:
+                        raise BridgeError("reimport_blocked", blocked)
+                    reimport_notes = frozenset(item["id"] for item in repeats)
                 # No second source fetch: this task migrates exactly the loaded, bound snapshot.
                 def selected_work(ctx: TaskContext):
                     ctx.update(stage="正在确认所选笔记的账号。")
@@ -327,7 +392,9 @@ class Bridge:
                     for note in notes:
                         for warning in note.warnings:
                             ctx.issue("source_warning", warning, note.source_id)
-                    migrate(notes, target, self._store, ctx)
+                    migrate(notes, target, self._store, ctx,
+                            reimport_id=selection.token if request.reimport else None,
+                            reimport_notes=reimport_notes)
 
                 report = self._runner.start("migrate", selected_work)
                 self._migration_selection = None
@@ -388,7 +455,7 @@ class Bridge:
         path = paths.get(kind)
         if not path or not path.is_dir():
             raise BridgeError("directory_missing", "目录尚未生成。")
-        os.startfile(str(path))
+        open_folder(path)
         return {"opened": True}
 
     @api
@@ -399,7 +466,7 @@ class Bridge:
         path = Path(report.output_path)
         if not path.exists():
             raise BridgeError("output_missing", "输出文件已移动或删除。")
-        os.startfile(str(path if path.is_dir() else path.parent))
+        open_folder(path if path.is_dir() else path.parent)
         return {"opened": True}
 
     @api

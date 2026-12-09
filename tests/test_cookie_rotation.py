@@ -32,3 +32,15 @@ def test_rotation_does_not_merge_different_cookie_paths():
         assert len(transport.session.cookies) == 2 and transport.cookie("session") is None
     finally:
         transport.close()
+
+
+def test_cookie_lookup_uses_api_domain_when_other_official_hosts_use_the_same_name():
+    transport = Transport("https://i.mi.com", ("mi.com", "xiaomi.com"))
+    try:
+        transport.session.cookies.set("userId", "api-account", domain=".mi.com", path="/")
+        transport.session.cookies.set("userId", "sso-account", domain="account.xiaomi.com", path="/")
+        assert transport.cookie("userId") == "api-account"
+        transport.session.cookies.set("userId", "conflicting-api-account", domain="i.mi.com", path="/")
+        assert transport.cookie("userId") is None
+    finally:
+        transport.close()

@@ -1,8 +1,8 @@
 """Desktop lifecycle checks protect memory sessions and user data during upgrades."""
 
 import json
-import os
 import sqlite3
+import sys
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -121,7 +121,7 @@ def test_unexpected_error_retains_the_status_of_already_committed_work(tmp_path)
     assert "synthetic-private-response" not in report.model_dump_json()
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Native Windows mutex")
+@pytest.mark.skipif(sys.platform not in ("win32", "linux"), reason="Desktop instance lock")
 def test_second_instance_cannot_share_data_until_every_handle_is_closed(tmp_path):
     first, second, separate = InstanceLock(tmp_path), InstanceLock(tmp_path), InstanceLock(tmp_path / "other")
     try:

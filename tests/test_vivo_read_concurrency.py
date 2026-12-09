@@ -159,9 +159,14 @@ def test_pairs_keep_listing_order_and_finish_before_serial_details_and_assets(tm
     endpoint.rows[0]["resources"] = True
     endpoint.rows[3]["resources"] = True
 
+    first_started = threading.Event()
+
     def body(guid):
         if guid == "0":
+            first_started.set()
             assert endpoint.finished["1"].wait(3), "The second body should run while the first is pending."
+        elif guid == "1":
+            assert first_started.wait(3), "The two body requests must overlap regardless of scheduling order."
         return 200, (f'<vnote-image guid="asset-{guid}"></vnote-image>' if guid in ("0", "3") else f"<p>{guid}</p>")
 
     endpoint.body = body

@@ -57,13 +57,33 @@ def test_uncertain_creation_blocks_next_note_without_retry(tmp_path, failure):
     assert context.store.receipt(folder_key(note, "target"))["remote_ids"] == [writes[0]["guid"]]
 
 
-def test_deleted_mapping_is_not_recreated(tmp_path):
+@pytest.mark.parametrize("missing", [False, True])
+def test_inactive_mapping_is_recreated_and_reused(tmp_path, missing):
     provider, note, context, rows, writes = setup(tmp_path)
-    target_group(provider, note, context)
-    rows[-1]["deleted"] = 2
-    with pytest.raises(BridgeError):
-        target_group(provider, note, context)
+    original, _ = target_group(provider, note, context)
+    if missing:
+        rows.pop()
+    else:
+        rows[-1]["deleted"] = 2
+
+    replacement, _ = target_group(provider, note, context)
+    assert replacement != original
+    assert target_group(provider, note.model_copy(update={"source_id": "next"}), context)[0] == replacement
+    assert [group["guid"] for group in writes] == [original, replacement]
+    assert list({group["name"] for group in writes}) == ["工作 (2)"]
+    assert context.store.receipt(folder_key(note, "target")) == {"status": "confirmed", "remote_ids": [replacement]}
+    assert rows[0]["guid"] == "existing"
+
+
+def test_uncertain_replacement_is_not_recreated_again(tmp_path):
+    provider, note, context, _, writes = setup(tmp_path, "unknown")
+    key = folder_key(note, provider.account_id)
+    context.store.save_receipt(key, "confirmed", ["missing-folder"])
+    for _ in range(2):
+        with pytest.raises(WriteUncertain):
+            target_group(provider, note, context)
     assert len(writes) == 1
+    assert context.store.receipt(key) == {"status": "uncertain", "remote_ids": [writes[0]["guid"]]}
 
 
 def test_names_and_ungrouped_notes(tmp_path):
