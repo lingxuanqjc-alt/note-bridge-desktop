@@ -22,6 +22,7 @@ class TaskContext:
         self.store = store
         self.emit = emit
         self.cancelled = threading.Event()
+        self.finished = threading.Event()
         self.lock = threading.RLock()
         self._write_receipt_key: str | None = None
 
@@ -30,8 +31,8 @@ class TaskContext:
         self.store.save_receipt(key, "sending")
         self._write_receipt_key = key
 
-    def begin_migration_write(self, note, target) -> bool:
-        self._write_receipt_key = self.store.begin_migration_write(note, target)
+    def begin_migration_write(self, note, target, *, reimport_id=None) -> bool:
+        self._write_receipt_key = self.store.begin_migration_write(note, target, reimport_id=reimport_id)
         return self._write_receipt_key is not None
 
     def record_remote_ids(self, remote_ids: list[str]):
@@ -51,19 +52,26 @@ class TaskContext:
 
     def update(self, **changes):
         with self.lock:
+            if self.finished.is_set():
+                return
             for key, value in changes.items():
                 setattr(self.report, key, value)
             self.store.save_task(self.report)
-            # Window teardown must never alter a committed operation's result.
-            try:
-                self.emit(self.report.model_dump(mode="json"))
-            except Exception:
-                pass
+            report = self.report.model_dump(mode="json")
+            if self.report.finished_at is not None:
+                self.finished.set()
+
+        # The report is durable before notifying the window. A slow notification
+        # must not keep the completed operation busy.
+        try:
+            self.emit(report)
+        except Exception:
+            pass
 
     def issue(self, code: str, message: str, note_id: str = ""):
         with self.lock:
             self.report.issues.append(ItemIssue(code=code, message=message, note_id=note_id))
-            self.update()
+        self.update()
 
 
 class TaskRunner:
@@ -77,7 +85,8 @@ class TaskRunner:
     @property
     def busy(self) -> bool:
         with self._lock:
-            return self._thread is not None and self._thread.is_alive()
+            return (self._thread is not None and self._thread.is_alive()
+                    and self._current is not None and not self._current.finished.is_set())
 
     def current(self) -> TaskReport | None:
         with self._lock:
@@ -94,39 +103,36 @@ class TaskRunner:
             context = self._current = TaskContext(report, self.store, self.emit)
 
             def execute():
+                status, stage = TaskStatus.FAILED, "任务未完成，详情见结果报告。"
                 try:
                     context.check_cancel()
                     context.update(status=TaskStatus.RUNNING)
                     work(context)
+                    status, stage = context.report.status, context.report.stage
                     # A committed export or acknowledged remote write remains successful even
                     # when cancellation arrives just after its final atomic commit.
-                    if context.report.status == TaskStatus.RUNNING:
-                        context.update(
-                            status=TaskStatus.PARTIAL if context.report.issues else TaskStatus.SUCCEEDED,
-                            stage="部分完成，请检查结果提示。" if context.report.issues else "任务已完成。",
-                        )
+                    if status == TaskStatus.RUNNING:
+                        if context.report.issues:
+                            status, stage = TaskStatus.PARTIAL, "部分完成，请检查结果提示。"
+                        else:
+                            status, stage = TaskStatus.SUCCEEDED, "任务已完成。"
                 except WriteUncertain as error:
                     context.issue(error.code, error.message)
-                    context.update(status=TaskStatus.NEEDS_REVIEW, stage=error.message)
+                    status, stage = TaskStatus.NEEDS_REVIEW, error.message
                 except Cancelled as error:
-                    context.update(status=TaskStatus.CANCELLED, stage=error.message)
+                    status, stage = TaskStatus.CANCELLED, error.message
                 except BridgeError as error:
                     context.issue(error.code, error.message)
-                    context.update(
-                        status=TaskStatus.PARTIAL if context.report.succeeded else TaskStatus.FAILED,
-                        stage=error.message,
-                    )
+                    status = TaskStatus.PARTIAL if context.report.succeeded else TaskStatus.FAILED
+                    stage = error.message
                 except Exception as error:
                     # Exception text can contain an authenticated URL, response body or cookie.
                     context.issue(
                         "internal_error", f"内部处理失败（{type(error).__name__}），请保留任务编号。"
                     )
-                    context.update(
-                        status=TaskStatus.PARTIAL if context.report.succeeded else TaskStatus.FAILED,
-                        stage="任务未完成，详情见结果报告。",
-                    )
+                    status = TaskStatus.PARTIAL if context.report.succeeded else TaskStatus.FAILED
                 finally:
-                    context.update(finished_at=now())
+                    context.update(status=status, stage=stage, finished_at=now())
 
             self._thread = threading.Thread(target=execute, name=f"task-{report.id}", daemon=True)
             self._thread.start()

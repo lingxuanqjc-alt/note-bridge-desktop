@@ -56,7 +56,15 @@ class Transport:
                     )
 
     def cookie(self, name: str) -> str | None:
-        values = {item.value for item in self.session.cookies if item.name == name}
+        cookies = [cookie for cookie in self.session.cookies if cookie.name == name]
+        host = urlparse(self.origin).hostname or ""
+        scoped = {
+            cookie.value for cookie in cookies
+            if cookie.domain == host or (
+                cookie.domain_initial_dot and host_matches(host, (cookie.domain.lstrip("."),))
+            )
+        }
+        values = scoped or {cookie.value for cookie in cookies}
         return next(iter(values)) if len(values) == 1 else None
 
     def request(

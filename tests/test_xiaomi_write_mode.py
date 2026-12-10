@@ -61,6 +61,30 @@ def blocked(provider, code=None):
     assert len(provider.transport.calls) == before, "Per-note compatibility checks must stay local."
 
 
+def test_probe_accepts_identity_set_during_successful_note_request(provider, monkeypatch):
+    del provider.transport.cookies["userId"]
+    original = provider.transport.json
+
+    def respond(method, path, **kwargs):
+        if path == "/note/full/page":
+            provider.transport.cookies["userId"] = "synthetic-user"
+        return original(method, path, **kwargs)
+
+    monkeypatch.setattr(provider.transport, "json", respond)
+    assert provider.probe() == account_fingerprint(PlatformId.XIAOMI, "synthetic-user")
+
+
+def test_probe_distinguishes_vendor_session_rejection_from_missing_identity(provider, monkeypatch):
+    del provider.transport.cookies["userId"]
+
+    def reject(*args, **kwargs):
+        raise BridgeError("session_expired", "fixture")
+
+    monkeypatch.setattr(provider.transport, "json", reject)
+    with pytest.raises(BridgeError) as rejected:
+        provider.probe()
+    assert rejected.value.code == "xiaomi_note_session_unavailable"
+
 def test_preview_write_requires_official_mode_confirmation_then_stays_local(provider):
     with pytest.raises(BridgeError):
         provider.preflight([text_note()])

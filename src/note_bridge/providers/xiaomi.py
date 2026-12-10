@@ -284,10 +284,20 @@ class XiaomiProvider(Provider):
 
     def probe(self) -> str:
         self._clear_write_mode()
+        previous_uid = self.transport.cookie("userId")
+        try:
+            self._page()
+        except BridgeError as error:
+            if error.code == "session_expired":
+                raise BridgeError("xiaomi_note_session_unavailable",
+                                  "小米笔记接口未接受应用读取到的会话。") from None
+            raise
+
         uid = self.transport.cookie("userId")
+        if previous_uid and uid != previous_uid:
+            raise BridgeError("account_changed", "小米账号在检查期间发生变化，请重新登录。")
         if not uid:
-            raise BridgeError("login_incomplete", "请在小米官方窗口完成登录并进入笔记页面，再检查登录。")
-        self._page()
+            raise BridgeError("xiaomi_identity_unavailable", "小米笔记接口已验证，但应用未能确认当前小米账号。")
         self.account_id = account_fingerprint(self.spec.id, uid)
         self.refresh_write_mode()
         if self.transport.cookie("userId") != uid:

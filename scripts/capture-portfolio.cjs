@@ -46,7 +46,7 @@ const server = http.createServer((req, res) => {
       const calls = [];
       const task = (operation, status, stage, total) => ({id:'synthetic-'+operation,operation,status,stage,
         completed:status==='succeeded'?total:0,total,succeeded:status==='succeeded'?total:0,skipped:0,
-        issues:[],started_at:'2026-09-08T00:00:00Z',output_path:null});
+        issues:[],started_at:'2026-09-08T00:00:00Z',finished_at:status==='running'?null:'2026-09-08T00:00:01Z',output_path:null});
       const handlers = {
         get_app_state:() => state,
         fetch_notes:({platform}) => {

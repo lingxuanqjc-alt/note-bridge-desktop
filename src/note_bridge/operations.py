@@ -31,7 +31,10 @@ def fetch_snapshot(provider: Provider, store: Store, context: TaskContext):
         context.issue("incomplete_snapshot", "本次获取未覆盖全部内容，请检查逐条提示后再导出。")
 
 
-def migrate(notes: list[NoteDocument], target: Provider, store: Store, context: TaskContext):
+def migrate(
+    notes: list[NoteDocument], target: Provider, store: Store, context: TaskContext, *,
+    reimport_id: str | None = None, reimport_notes: frozenset[str] = frozenset(),
+):
     if not notes:
         raise BridgeError("empty_notes", "来源中没有可迁移的笔记。")
     scope = (notes[0].platform, notes[0].account_id)
@@ -49,7 +52,8 @@ def migrate(notes: list[NoteDocument], target: Provider, store: Store, context: 
     for note in notes:
         context.check_cancel()
         try:
-            receipt = store.check_migration_write(note, target)
+            batch = reimport_id if note.source_id in reimport_notes else None
+            receipt = store.check_migration_write(note, target, reimport_id=batch)
         except WriteUncertain as error:
             context.issue(error.code, error.message, note.source_id)
             raise
@@ -61,13 +65,14 @@ def migrate(notes: list[NoteDocument], target: Provider, store: Store, context: 
         context.check_cancel()
         if target.account_id != account:
             raise BridgeError("account_changed", "目标账号发生变化，迁移已停止。")
-        key = receipt_key(note, target)
+        batch = reimport_id if note.source_id in reimport_notes else None
+        key = receipt_key(note, target, batch)
         receipt = store.receipt(key)
         if receipt and receipt["status"] == "confirmed":
             context.update(skipped=context.report.skipped + 1, completed=index + 1)
             continue
         # Persist intent before any remote side effect. An interrupted process cannot retry blindly.
-        if not context.begin_migration_write(note, target):
+        if not context.begin_migration_write(note, target, reimport_id=batch):
             # Another process can confirm this exact version after the first check.
             context.update(skipped=context.report.skipped + 1, completed=index + 1)
             continue

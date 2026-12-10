@@ -25,7 +25,7 @@ OPPO 相关 12 方向、24 条固定样例已完成目标及源端后置；非 O
 
 BG 验收工具收尾：WPS／荣耀迁入华为的新四条官网精确身份、分组、独立标题、完整非空白正文、目标保留样式及八张图片通过；历史七条仅完成本地严格绑定，按用户验收停止进一步官网检查。37 项华为定点测试、8 项荣耀 Node 测试、Ruff 通过。生产程序未变，复用 BF 的 1160 项完整测试及本机 9 项安装证据，仅同步源码与文档并重新校验。
 
-恢复先读 `.private/implementation-checkpoint.json` 和 `.private/evidence/user-non-oppo-acceptance-BG.json`。Codex 退出后原终端编号、进程和内存会话不得假定存续；没有保存凭据。未执行公开推送或 Release。
+恢复先读 `.private/implementation-checkpoint.json` 和 `.private/evidence/user-non-oppo-acceptance-BG.json`。重新启动测试环境后需重新建立登录会话。原终端编号和进程仅用于历史记录。未执行公开推送或 Release。
 
 以下 BF 及更早记录为对应批次的历史事实。
 

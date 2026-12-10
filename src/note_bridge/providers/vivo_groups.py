@@ -25,7 +25,7 @@ def parse_books(rows):
 
 
 def available_name(original, occupied):
-    # The official dialog rejects emoji; the original name remains in the note annotation.
+    # The official dialog rejects emoji.
     base = re.sub(r"[\x00-\x1f\U0001f000-\U0001faff\u2600-\u27bf\ufe0f]", "_", original).strip() or "导入笔记"
     occupied = occupied | {"全部笔记", "未分类"}
     for number in range(len(occupied) + 2):
@@ -49,12 +49,13 @@ def target_group(provider, note, context):
     def listing():
         return parse_books(provider._json("POST", "/noteBook/getList", {"maxEntries": 100000}, **options))
     rows = listing()
+    group = None
     if receipt and receipt["status"] == "confirmed":
-        matches = [r for r in rows if r["guid"] in receipt["remote_ids"]]
-        if len(receipt["remote_ids"]) != 1 or len(matches) != 1:
-            raise BridgeError("target_group_changed", "已映射的 vivo 文件夹不可用，请核对目标目录。")
-        group = matches[0]
-    else:
+        ids = receipt["remote_ids"]
+        if len(ids) != 1 or not isinstance(ids[0], str) or not ids[0]:
+            raise BridgeError("target_group_changed", "vivo 文件夹映射记录无效，请核对目标目录。")
+        group = next((row for row in rows if row["guid"] == ids[0]), None)
+    if group is None:
         name = available_name(note.source_folder_name, {r.get("nameNew") or r["name"] for r in rows})
         roots = [r for r in rows if r.get("parentGuid") in (None, "-1")]
         sorts = [r.get("sort") for r in roots]
@@ -87,5 +88,5 @@ def target_group(provider, note, context):
         except Exception:
             context.store.save_receipt(key, "uncertain")
             raise WriteUncertain() from None
-    warnings = [] if (group.get("nameNew") or group["name"]) == note.source_folder_name else ["来源分组因目标重名、名称长度或 Emoji 限制使用了调整后的名称，原名称已附注正文。"]
+    warnings = [] if (group.get("nameNew") or group["name"]) == note.source_folder_name else ["来源分组因目标重名、名称长度或 Emoji 限制使用了调整后的名称。"]
     return group["guid"], warnings

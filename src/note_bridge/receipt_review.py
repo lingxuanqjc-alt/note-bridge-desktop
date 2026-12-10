@@ -28,13 +28,14 @@ def review_receipts(source: Provider, target: Provider, store: Store) -> dict:
         # Each source ID is taken from its saved identity, never inferred from a
         # title or a target ID. Deleted/uncached sources can still have unknown writes.
         rows = db.execute(
-            "SELECT c.*,r.status,r.remote_ids FROM receipt_contexts AS c JOIN receipts AS r ON c.key=r.key "
+            "SELECT c.*,r.status,r.remote_ids,b.batch_id FROM receipt_contexts AS c JOIN receipts AS r ON c.key=r.key "
+            "LEFT JOIN reimport_batches AS b ON b.receipt_key=c.key "
             "WHERE c.source_platform=? AND c.source_account=? AND c.target_platform=? AND c.target_account=? "
             "ORDER BY c.source_id,c.key", scope,
         ).fetchall()
         for row in rows:
             identity = {name: row[name] for name in FIELDS}
-            if identity_key(identity) != row["key"]:
+            if identity_key(identity, row["batch_id"]) != row["key"]:
                 raise BridgeError("receipt_context_mismatch", "保存的回执身份不一致，无法展示关联记录。")
             identifier = row["source_id"]
             version = ("source_missing" if identifier not in current else

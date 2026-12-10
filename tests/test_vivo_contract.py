@@ -196,8 +196,18 @@ def test_attachment_ownership_is_checked_before_any_download(tmp_path, field, va
     assert error.value.code == "attachment_mismatch"
 
 
-def test_create_uses_a_fresh_guid_and_roundtrips_style_and_todo_state(tmp_path):
+@pytest.mark.parametrize(("known_times", "readback"), [
+    ("both", "preserved"),
+    ("both", "changed"),
+    ("both", "unavailable"),
+    ("both", "foreign"),
+    ("created", "preserved"),
+    ("updated", "preserved"),
+    ("none", "preserved"),
+])
+def test_create_preserves_body_and_writes_native_timestamps(tmp_path, monkeypatch, known_times, readback):
     import threading
+    from datetime import datetime
     from types import SimpleNamespace
 
     from note_bridge.models import Block, NoteDocument, Span
@@ -205,26 +215,64 @@ def test_create_uses_a_fresh_guid_and_roundtrips_style_and_todo_state(tmp_path):
     provider = VivoProvider(None, tmp_path)
     provider.account_id = account_fingerprint(PlatformId.VIVO, "fixture-user")
     provider.write_supported = True
-    captured = []
+    monkeypatch.setattr("note_bridge.providers.vivo.time", SimpleNamespace(time=lambda: 1730000000))
+    monkeypatch.setattr("note_bridge.providers.vivo_groups.target_group", lambda *args: ("target-folder", []))
+    requests = []
+
+    created_at = datetime.fromisoformat("2024-07-04T08:09:01.123+08:00")
+    updated_at = datetime.fromisoformat("2024-09-03T02:01:05.987+00:00")
+    created_ms = int(created_at.timestamp() * 1000)
+    updated_ms = int(updated_at.timestamp() * 1000)
+    migration_ms = 1730000000000
 
     def response(method, path, data, **kwargs):
         if path == "/sync/getSyncState":
             return {"updateCount": 7}
-        assert path == "/sync/createSync/v2" and kwargs["write"] and kwargs["encrypted"]
-        captured.append(data)
-        return {"updateCount": 8}
+        if path == "/sync/createSync/v2":
+            assert kwargs["write"] and kwargs["encrypted"]
+            requests.append(data)
+            return {"updateCount": 8}
+        assert path == "/note/getIncludeItem/v2" and kwargs["encrypted"] and not kwargs.get("write")
+        row = requests[0]["notes"][0]
+        assert data == {"guid": row["guid"], "syncProtocolVersion": 200}
+        if readback == "unavailable":
+            raise BridgeError("network_error", "private fixture")
+        detail = {**row, "userId": "fixture-user"}
+        if readback == "changed":
+            detail["updateTime"] = migration_ms
+        if readback == "foreign":
+            detail["userId"] = "different-account"
+        return detail
 
     provider._json = response
-    source = NoteDocument(platform=PlatformId.MEIZU, account_id="source", source_id="never-reuse",
-                          blocks=[Block(kind="heading", level=1, spans=[Span(text="中文😀", bold=True)]),
-                                  Block(kind="todo", checked=True, spans=[Span(text="done")]),
-                                  Block(kind="todo", spans=[Span(text="pending")])])
+    source = NoteDocument(
+        platform=PlatformId.XIAOMI, account_id="source", source_id="never-reuse",
+        source_folder_id="original-folder", source_folder_name="原分组",
+        created_at=created_at if known_times in ("both", "created") else None,
+        updated_at=updated_at if known_times in ("both", "updated") else None,
+        blocks=[Block(kind="heading", level=1, spans=[Span(text="中文😀", bold=True)]),
+                Block(kind="todo", checked=True, spans=[Span(text="done")]),
+                Block(kind="todo", spans=[Span(text="pending")])],
+    )
     intents = []
     created = provider.create(source, SimpleNamespace(check_cancel=lambda: None, cancelled=threading.Event(),
                                                       record_remote_ids=intents.append))
-    row = captured[0]["notes"][0]
+    assert len(requests) == 1
+    row = requests[0]["notes"][0]
     assert row["guid"] == created.remote_ids[0] and row["guid"] != source.source_id and len(row["guid"]) == 32
     assert intents == [[row["guid"]]]
-    assert captured[0]["noteBooks"] == captured[0]["resources"] == captured[0]["tags"] == []
+    assert requests[0]["noteBooks"] == requests[0]["resources"] == requests[0]["tags"] == []
+    assert row["noteBookGuid"] == "target-folder"
+    expected = {"both": (created_ms, updated_ms), "created": (created_ms, created_ms),
+                "updated": (updated_ms, updated_ms), "none": (migration_ms, migration_ms)}[known_times]
+    assert (row["createTime"], row["updateTime"]) == expected
+    assert row["contentUpdateTime"] == row["attrUpdateTime"] == expected[1]
     decoded = parse_entry({**row, "userId": "fixture-user"}, row["content"], provider.account_id, {})
-    assert decoded.blocks[:3] == source.blocks
+    assert decoded.blocks == source.blocks
+    expected_warning = {
+        "preserved": [],
+        "changed": ["vivo 未保留原修改时间，请在 vivo 笔记中核对。"],
+        "unavailable": ["vivo 已确认创建笔记，但未能核对原始时间。"],
+        "foreign": ["vivo 已确认创建笔记，但未能核对原始时间。"],
+    }
+    assert created.warnings == expected_warning[readback]

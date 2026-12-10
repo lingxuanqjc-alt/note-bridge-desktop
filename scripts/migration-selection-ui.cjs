@@ -28,7 +28,7 @@ const evidence = {kind: 'migration-selection-synthetic-ui', formal_acceptance: f
       ];
       const ids = ['xiaomi', 'oppo', 'vivo', 'huawei', 'honor', 'meizu', 'wps'];
       const state = {name: '笔记互迁', version: 'synthetic', platforms: ids.map(id => ({id, logged_in: true, logging_in: false, count: 0, complete: false, capability: 'experimental'})), current_task: null, has_export: false, release_ready: false};
-      const task = (operation, status) => ({id: 'synthetic-' + operation, operation, status, stage: status === 'running' ? '正在读取测试笔记' : '任务已完成。', completed: status === 'running' ? 0 : 3, total: 3, succeeded: status === 'running' ? 0 : 3, skipped: 0, issues: [], started_at: '2026-09-07T00:00:00Z'});
+      const task = (operation, status) => ({id: 'synthetic-' + operation, operation, status, stage: status === 'running' ? '正在读取测试笔记' : '任务已完成。', completed: status === 'running' ? 0 : 3, total: 3, succeeded: status === 'running' ? 0 : 3, skipped: 0, issues: [], started_at: '2026-09-07T00:00:00Z', finished_at: status === 'running' ? null : '2026-09-07T00:00:01Z'});
       const test = window.__migrationSelectionTest = {calls: [], deferred: false, writeAvailable: true, previewFailure: false,
         completeRead() {state.current_task = task('fetch', 'succeeded'); const source = state.platforms.find(p => p.id === 'vivo'); source.count = 3; source.complete = true; window.onNoteBridgeTask?.(state.current_task)}};
       const handlers = {

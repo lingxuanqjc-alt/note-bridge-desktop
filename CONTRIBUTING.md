@@ -6,9 +6,9 @@
 
 环境准备、启动与构建见 [README-development.md](README-development.md)。本地测试使用合成数据；真实云端读写只在账号所有者明确授权和限定范围内进行。
 
-```powershell
-.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp .private\contribution-test-01
-.venv\Scripts\python.exe -m ruff check src tests
+```bash
+.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp .private/contribution-test-01
+.venv/bin/ruff check src tests
 npm run build --prefix ui
 ```
 

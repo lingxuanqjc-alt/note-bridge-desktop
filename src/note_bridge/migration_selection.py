@@ -43,10 +43,12 @@ class MigrationSelection:
     def prepare(cls, source: Provider, target: Provider, store: Store) -> MigrationSelection:
         notes = complete_notes(store, source)
         items = []
+        token = secrets.token_urlsafe(32)
+        reimport_available = (source.spec.id, target.spec.id) == (PlatformId.XIAOMI, PlatformId.VIVO)
         for note in notes:
             receipt = store.receipt(receipt_key(note, target))
             confirmed = bool(receipt and receipt["status"] == "confirmed")
-            reason, code = "", ""
+            reason, code, reimport_error = "", "", ""
             try:
                 store.check_migration_write(note, target)
                 if not confirmed:
@@ -55,16 +57,28 @@ class MigrationSelection:
                         raise BridgeError("attachment_upload_pending", "该平台的图片迁入尚未开放。")
             except BridgeError as error:
                 reason, code = error.message, error.code
+            if confirmed and reimport_available:
+                try:
+                    store.check_migration_write(note, target, reimport_id=token)
+                    target.validate_notes([note])
+                except BridgeError as error:
+                    reimport_error = error.message
             items.append({"id": note.source_id, "title": note.display_title,
                           "summary": note.plain_text.replace("\n", " ")[:120],
                           "compatible": not code, "reason": reason, "code": code,
-                          "already_migrated": confirmed, "warnings": list(note.warnings)})
-        return cls(secrets.token_urlsafe(32), source.spec.id, source.account_id,
+                          "already_migrated": confirmed, "reimport_error": reimport_error,
+                          "warnings": list(note.warnings)})
+        return cls(token, source.spec.id, source.account_id,
                    target.spec.id, target.account_id, fingerprints(notes), items, target.write_supported)
+
+    @property
+    def reimport_available(self) -> bool:
+        return (self.source, self.target) == (PlatformId.XIAOMI, PlatformId.VIVO)
 
     def public(self) -> dict:
         return {"token": self.token, "source": self.source, "target": self.target,
                 "total": len(self.items), "items": self.items, "write_available": self.write_available,
+                "reimport_available": self.reimport_available,
                 "blocked_reason": "" if self.write_available else "该平台的迁入功能尚未开放；预检和选择不会执行写入。"}
 
     def select(self, token: str, ids: list[str], source: Provider, target: Provider,

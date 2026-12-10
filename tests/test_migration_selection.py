@@ -6,7 +6,7 @@ import pytest
 from PIL import Image
 
 from note_bridge.bridge import Bridge
-from note_bridge.errors import BridgeError
+from note_bridge.errors import BridgeError, WriteUncertain
 from note_bridge.models import Attachment, Block, NoteDocument, PlatformId, Span, TaskStatus
 from note_bridge.operations import receipt_key
 from note_bridge.paths import AppPaths
@@ -261,3 +261,54 @@ def test_all_real_provider_content_checks_are_local_and_do_not_open_gates(platfo
         assert error.value.code == ("unsupported_attachment" if capabilities[0] else "protocol_pending")
     finally:
         provider.close()
+
+
+
+def test_xiaomi_reimport_creates_selected_copy_and_keeps_original_receipt(tmp_path):
+    paths = AppPaths(tmp_path)
+    paths.prepare()
+    bridge = Bridge(paths)
+    source = LocalProvider(PlatformId.XIAOMI)
+    target = LocalProvider(PlatformId.VIVO)
+    source.notes = [NoteDocument(platform=source.spec.id, account_id=source.account_id,
+                                 source_id=key, title=key) for key in ("selected", "unselected")]
+    bridge._providers[source.spec.id] = source
+    bridge._providers[target.spec.id] = target
+    bridge._store.replace_snapshot(source.spec.id, source.account_id, source.notes, True)
+    original_ids = {note.source_id: ["original-" + note.source_id] for note in source.notes}
+    for note in source.notes:
+        bridge._store.save_receipt(receipt_key(note, target), "confirmed", original_ids[note.source_id])
+
+    direction = {"source": "xiaomi", "target": "vivo"}
+    preview = bridge.preview_migration(direction)["data"]
+    assert preview["reimport_available"]
+    request = {**direction, "preview_token": preview["token"], "note_ids": ["selected"], "reimport": True}
+    assert bridge.migrate_notes(request)["ok"]
+    bridge._runner.join(3)
+    assert target.calls == ["probe", ("create", "selected")]
+    assert bridge._runner.current().succeeded == 1
+    assert bridge._runner.current().skipped == 0
+    assert not bridge.migrate_notes(request)["ok"], "The confirmation token must be consumed"
+
+    for note in source.notes:
+        assert bridge._store.receipt(receipt_key(note, target))["remote_ids"] == original_ids[note.source_id]
+    review = bridge.review_migration(direction)
+    assert review["ok"]
+    assert {v for row in review["data"]["items"] for v in row["remote_ids"]} == {
+        "original-selected", "original-unselected", "created-selected",
+    }
+
+    def timeout(*_):
+        raise WriteUncertain()
+
+    target.create = timeout
+    preview = bridge.preview_migration(direction)["data"]
+    request["preview_token"] = preview["token"]
+    assert bridge.migrate_notes(request)["ok"]
+    bridge._runner.join(3)
+    assert bridge._runner.current().status == TaskStatus.NEEDS_REVIEW
+    preview = bridge.preview_migration(direction)["data"]
+    assert item(preview, "selected")["reimport_error"]
+    request["preview_token"] = preview["token"]
+    assert bridge.migrate_notes(request)["error"]["code"] == "reimport_blocked"
+    assert bridge._store.receipt(receipt_key(source.notes[0], target))["remote_ids"] == original_ids["selected"]

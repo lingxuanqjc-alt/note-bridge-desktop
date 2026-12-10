@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "note-bridge-desktop"
 version = "1.0.0"
 description = "Local-first desktop note export and cross-platform migration"
-requires-python = ">=3.13,<3.14"
+requires-python = ">=3.13,<3.15"
 license = "MIT"
 dependencies = [
   "pywebview==6.2.1",

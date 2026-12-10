@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -209,10 +210,11 @@ def test_only_selected_domains_enter_worker_stdin_never_arguments_environment_or
     command(lab, "probe", platform)
     lab.join_worker()
     args, options = calls[0]
-    assert args == ([str(tmp_path / ".venv/Scripts/python.exe"), str(tmp_path / "scripts/probe-session.py")],)
+    python = tmp_path / ".venv/Scripts/python.exe" if os.name == "nt" else sys.executable
+    assert args == ([str(python), str(tmp_path / "scripts/probe-session.py")],)
     assert options["stdin"] == options["stdout"] == subprocess.PIPE
     assert options["stderr"] == subprocess.DEVNULL and "timeout" not in options
-    assert options["creationflags"] == subprocess.CREATE_NO_WINDOW
+    assert options["creationflags"] == (subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     assert options["encoding"] == "utf-8" and options["env"]["PYTHONUTF8"] == "1"
     assert received[0]["action"] == "probe" and received[0]["platform"] == platform
     assert [item["name"] for item in received[0]["cookies"]] == approved_names

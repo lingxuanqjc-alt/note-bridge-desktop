@@ -10,13 +10,13 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from lxml import html
 
 from ..errors import BridgeError, WriteUncertain
-from ..exporter import stamp
 from ..models import Attachment, NoteDocument, PlatformId, account_fingerprint
 from ..paths import confined, safe_filename
 from ..richtext import DEFAULT_LAYOUT_WARNING, block_html, numbered_blocks, parse_html, span_html
@@ -441,9 +441,12 @@ class VivoProvider(Provider):
                 markup.append('<vnote-image filename="' + escape(name, quote=True) + '"></vnote-image>')
                 warnings.append("未在正文定位的图片已附在末尾，请核对原笔记。")
 
-        markup.append("<p>来源笔记时间<br>" + escape(stamp(note)).replace("\n", "<br>") + "</p>")
-        if note.source_folder_name:
-            markup.append("<p>来源文件夹：" + escape(note.source_folder_name) + "</p>")
+        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        ms = timedelta(milliseconds=1)
+        created_at = note.created_at or note.updated_at
+        updated_at = note.updated_at or note.created_at
+        created = (created_at - epoch) // ms if created_at is not None else current
+        updated = (updated_at - epoch) // ms if updated_at is not None else current
         kwargs = {"check_cancel": context.check_cancel, "wait": context.cancelled.wait}
         sync = self._json("POST", "/sync/getSyncState", {"type": 0}, **kwargs)
         if not isinstance(sync, dict) or type(sync.get("updateCount")) is not int:
@@ -451,7 +454,7 @@ class VivoProvider(Provider):
         entry = {
             "guid": guid, "title": note.display_title, "contentDigest": note.plain_text[:60],
             "content": "".join(markup), "originContent": "", "conflictTime": None,
-            "createTime": current, "updateTime": current, "contentUpdateTime": current, "attrUpdateTime": current,
+            "createTime": created, "updateTime": updated, "contentUpdateTime": updated, "attrUpdateTime": updated,
             "stickTop": 0, "importantLevel": 0, "noteBookGuid": group_id, "tags": [], "dirty": 1,
             "deleted": 1, "type": 1, "encryptType": 0, "symbolCnf": "", "paperTexture": "0",
             "bgColor": 101, "pageMargins": "[0,16,0,16]", "syncProtocolVersion": 0, "syncLock": 0,
@@ -464,7 +467,34 @@ class VivoProvider(Provider):
         if (not isinstance(response, dict) or type(response.get("updateCount")) is not int
                 or response["updateCount"] <= sync["updateCount"]):
             raise WriteUncertain()
+        expected_times = {}
+        if note.created_at is not None:
+            expected_times["createTime"] = created
+        if note.updated_at is not None:
+            expected_times["updateTime"] = updated
+        if expected_times:
+            warning = self._check_created_times(guid, expected_times, **kwargs)
+            if warning:
+                warnings.append(warning)
         return CreatedNote([guid], warnings)
+
+    def _check_created_times(self, guid, expected, **kwargs):
+        unverified = "vivo 已确认创建笔记，但未能核对原始时间。"
+        try:
+            detail = self._json("POST", "/note/getIncludeItem/v2",
+                                {"guid": guid, "syncProtocolVersion": 200}, encrypted=True, **kwargs)
+        except Exception:
+            # Create was acknowledged. A failed read must never trigger a retry of the write.
+            return unverified
+        if (not isinstance(detail, dict) or detail.get("guid") != guid or not detail.get("userId")
+                or account_fingerprint(self.spec.id, str(detail["userId"])) != self.account_id
+                or any(type(detail.get(field)) is not int for field in expected)):
+            return unverified
+        changed = [label for field, label in (("createTime", "创建时间"), ("updateTime", "修改时间"))
+                   if field in expected and detail[field] != expected[field]]
+        if changed:
+            return "vivo 未保留原" + "和".join(changed) + "，请在 vivo 笔记中核对。"
+        return None
 
     def close(self):
         self._openid = None

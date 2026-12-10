@@ -37,7 +37,7 @@ def test_56_offline_exports_preserve_documents_and_portable_resources(
     resources, originals = corpus
     notes = [note.model_copy(update={"platform": platform}, deep=True) for note in originals]
     result = Exporter(resources).export(notes, tmp_path, format, multi)
-    files = list(result.path.glob(f"*.{format}"))
+    files = sorted(result.path.glob(f"*.{format}"))
     assert len(files) == (4 if multi else 1), "重名和空标题不能覆盖或漏掉笔记"
     assert len(list((result.path / "resources").iterdir())) == 2
     report = json.loads((result.path / "导出说明.json").read_text(encoding="utf8"))

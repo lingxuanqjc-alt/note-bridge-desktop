@@ -12,7 +12,7 @@ from .errors import BridgeError, WriteUncertain
 from .models import NoteDocument, PlatformId, TaskReport, TaskStatus
 from .receipt_identity import FIELDS, SCOPE_FIELDS, identity_key, migration_identity
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class Store:
@@ -48,7 +48,10 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS receipt_context_scope ON receipt_contexts
                     (source_platform, source_account, source_id, target_platform, target_account);
-                PRAGMA user_version=2;
+                CREATE TABLE IF NOT EXISTS reimport_batches (
+                    receipt_key TEXT PRIMARY KEY, batch_id TEXT NOT NULL
+                );
+                PRAGMA user_version=3;
             """)
 
     @contextmanager
@@ -155,11 +158,21 @@ class Store:
             raise WriteUncertain("存在缺少来源关联的旧未确认回执，请先核对并恢复关联，尚未开始新的迁入。")
         return receipt
 
-    def check_migration_write(self, note, target) -> dict | None:
+    @staticmethod
+    def _migration_write_key(db, identity, reimport_id):
+        key = identity_key(identity)
+        if reimport_id is None:
+            return key
+        receipt = db.execute("SELECT status FROM receipts WHERE key=?", (key,)).fetchone()
+        if not receipt or receipt["status"] != "confirmed":
+            raise BridgeError("reimport_requires_receipt", "重新导入需要当前账号已有的成功迁移回执。")
+        return identity_key(identity, reimport_id)
+
+    def check_migration_write(self, note, target, *, reimport_id=None) -> dict | None:
         """Read-only preflight; the same guard runs again inside the write transaction."""
         identity = migration_identity(note, target)
-        key = identity_key(identity)
         with self.connection() as db:
+            key = self._migration_write_key(db, identity, reimport_id)
             return self._check_migration_write(db, key, identity)
 
     @staticmethod
@@ -186,16 +199,18 @@ class Store:
                 raise BridgeError("receipt_context_missing", "回执不存在，不能补建历史写入关联。")
             return self._bind_receipt_context(db, key, identity)
 
-    def begin_migration_write(self, note, target) -> str | None:
+    def begin_migration_write(self, note, target, *, reimport_id=None) -> str | None:
         """Atomically guard every version and reserve one pending note across processes."""
         identity = migration_identity(note, target)
-        key = identity_key(identity)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            key = self._migration_write_key(db, identity, reimport_id)
             receipt = self._check_migration_write(db, key, identity)
             if receipt and receipt["status"] == "confirmed":
                 return None
             self._bind_receipt_context(db, key, identity)
+            if reimport_id is not None:
+                db.execute("INSERT OR IGNORE INTO reimport_batches VALUES (?,?)", (key, reimport_id))
             db.execute(
                 "INSERT INTO receipts VALUES (?,'sending','[]') ON CONFLICT(key) DO UPDATE SET "
                 "status='sending'", (key,),
