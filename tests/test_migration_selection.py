@@ -66,6 +66,42 @@ def run_selection(app, preview, ids):
     return bridge.migrate_notes({**direction, "preview_token": preview["token"], "note_ids": ids})
 
 
+def test_partial_vivo_to_xiaomi_requires_explicit_compatible_selection(selection_app):
+    from note_bridge.richtext import DEFAULT_LAYOUT_WARNING
+
+    bridge, source, _, _ = selection_app
+    target = LocalProvider(PlatformId.XIAOMI)
+    bridge._providers[target.spec.id] = target
+    app = bridge, source, target, {"source": "vivo", "target": "xiaomi"}
+    source.notes[0].warnings = [DEFAULT_LAYOUT_WARNING]
+    source.notes[1].warnings = ["未知内容类型"]
+    bridge._store.replace_snapshot(source.spec.id, source.account_id, source.notes, False)
+
+    preview = prepare(app)
+    assert preview["partial"] is True
+    assert {row["id"] for row in preview["items"] if row["compatible"]} == {"one"}
+    assert item(preview, "two")["code"] == "source_warning"
+    assert item(preview, "audio")["code"] == "unsupported_attachment"
+    assert not run_selection(app, preview, ["two"])["ok"]
+    assert not target.calls
+    assert run_selection(app, preview, ["one"])["ok"]
+    bridge._runner.join(3)
+    assert target.calls == ["probe", ("create", "one")]
+    assert not bridge._store.snapshot(source.spec.id, source.account_id)["complete"]
+
+
+def test_partial_vivo_selection_expires_when_coverage_changes(selection_app):
+    bridge, source, _, _ = selection_app
+    target = LocalProvider(PlatformId.XIAOMI)
+    bridge._providers[target.spec.id] = target
+    app = bridge, source, target, {"source": "vivo", "target": "xiaomi"}
+    preview = prepare(app)
+    assert preview["partial"] is False
+    bridge._store.replace_snapshot(source.spec.id, source.account_id, source.notes, False)
+    assert not run_selection(app, preview, ["one"])["ok"]
+    assert not target.calls
+
+
 def item(preview, identifier):
     return next(row for row in preview["items"] if row["id"] == identifier)
 
