@@ -9,19 +9,22 @@ from .errors import BridgeError
 from .models import NoteDocument, PlatformId
 from .operations import receipt_key
 from .providers.base import Provider
+from .providers.vivo import has_content_warning
 from .storage import Store
 
 
-def complete_notes(store: Store, source: Provider) -> list[NoteDocument]:
+def selection_notes(store: Store, source: Provider, target: Provider) -> tuple[list[NoteDocument], bool]:
     snapshot = store.snapshot(source.spec.id, source.account_id)
     notes = store.notes(source.spec.id, source.account_id)
-    if not snapshot["complete"] or snapshot["count"] != len(notes):
+    partial = not snapshot["complete"]
+    allow_partial = (source.spec.id, target.spec.id) == (PlatformId.VIVO, PlatformId.XIAOMI)
+    if (partial and not allow_partial) or snapshot["count"] != len(notes):
         raise BridgeError("source_incomplete", "来源未完整获取，请先解决读取提示后重新预检。")
     if not notes:
         raise BridgeError("empty_notes", "来源中没有可迁移的笔记。")
     if any(note.platform != source.spec.id or note.account_id != source.account_id for note in notes):
         raise BridgeError("account_changed", "缓存与来源账号不一致，请重新获取。")
-    return notes
+    return notes, partial
 
 
 def fingerprints(notes: list[NoteDocument]) -> dict[str, tuple[str, tuple[str, ...]]]:
@@ -38,10 +41,11 @@ class MigrationSelection:
     snapshot: dict[str, tuple[str, tuple[str, ...]]]
     items: list[dict]
     write_available: bool
+    partial: bool
 
     @classmethod
     def prepare(cls, source: Provider, target: Provider, store: Store) -> MigrationSelection:
-        notes = complete_notes(store, source)
+        notes, partial = selection_notes(store, source, target)
         items = []
         token = secrets.token_urlsafe(32)
         reimport_available = (source.spec.id, target.spec.id) == (PlatformId.XIAOMI, PlatformId.VIVO)
@@ -50,6 +54,8 @@ class MigrationSelection:
             confirmed = bool(receipt and receipt["status"] == "confirmed")
             reason, code, reimport_error = "", "", ""
             try:
+                if partial and has_content_warning(note):
+                    raise BridgeError("source_warning", "原文或附件可能不完整，本次不迁移。")
                 store.check_migration_write(note, target)
                 if not confirmed:
                     target.validate_notes([note])
@@ -69,7 +75,7 @@ class MigrationSelection:
                           "already_migrated": confirmed, "reimport_error": reimport_error,
                           "warnings": list(note.warnings)})
         return cls(token, source.spec.id, source.account_id,
-                   target.spec.id, target.account_id, fingerprints(notes), items, target.write_supported)
+                   target.spec.id, target.account_id, fingerprints(notes), items, target.write_supported, partial)
 
     @property
     def reimport_available(self) -> bool:
@@ -77,7 +83,7 @@ class MigrationSelection:
 
     def public(self) -> dict:
         return {"token": self.token, "source": self.source, "target": self.target,
-                "total": len(self.items), "items": self.items, "write_available": self.write_available,
+                "partial": self.partial, "total": len(self.items), "items": self.items, "write_available": self.write_available,
                 "reimport_available": self.reimport_available,
                 "blocked_reason": "" if self.write_available else "该平台的迁入功能尚未开放；预检和选择不会执行写入。"}
 
@@ -88,8 +94,8 @@ class MigrationSelection:
         if (source.spec.id, source.account_id, target.spec.id, target.account_id) != (
                 self.source, self.source_account, self.target, self.target_account):
             raise BridgeError("account_changed", "迁移双方账号已变化，请重新读取并预检。")
-        notes = complete_notes(store, source)
-        if fingerprints(notes) != self.snapshot:
+        notes, partial = selection_notes(store, source, target)
+        if partial != self.partial or fingerprints(notes) != self.snapshot:
             raise BridgeError("snapshot_changed", "已加载的笔记发生变化，请重新预检后选择。")
         chosen = set(ids)
         if not ids or len(chosen) != len(ids) or not chosen.issubset(self.snapshot):

@@ -30,6 +30,11 @@ from .xiaomi import timestamp
 DIVIDER_DOWNGRADE_WARNING = "vivo 装饰分隔线已转换为普通分隔线。"
 
 
+def has_content_warning(note: NoteDocument) -> bool:
+    """Only known layout changes preserve all content."""
+    return any(w not in (DEFAULT_LAYOUT_WARNING, DIVIDER_DOWNGRADE_WARNING) for w in note.warnings)
+
+
 def parse_entry(entry: dict, body: str, account: str, folders: dict[str, str], assets=None) -> NoteDocument:
     if not isinstance(entry, dict) or not entry.get("guid") or not isinstance(body, str):
         raise BridgeError("protocol_changed", "vivo 笔记正文结构无法识别。")
@@ -347,12 +352,7 @@ class VivoProvider(Provider):
                                 context.issue(error.code, error.message, row["guid"])
                             assets.append(attachment)
                     note = parse_entry(row, body, self.account_id, folders, assets)
-                    # Only these verified layout conversions preserve acquisition coverage.
-                    # Unknown/content-loss warnings still block migration; all warnings stay in the report.
-                    complete = complete and all(
-                        warning in (DEFAULT_LAYOUT_WARNING, DIVIDER_DOWNGRADE_WARNING)
-                        for warning in note.warnings
-                    )
+                    complete = complete and not has_content_warning(note)
                     notes.append(note)
                 except BridgeError as error:
                     if error.code in ("cancelled", "account_mismatch", "session_expired", "request_forbidden", "rate_limited", "network_error"):

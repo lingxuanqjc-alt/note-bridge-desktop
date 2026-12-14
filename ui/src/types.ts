@@ -18,6 +18,7 @@ export interface AppState {
 }
 export interface MigrationPreview {
   token: string; source: PlatformId; target: PlatformId; total: number;
+  partial?: boolean;
   write_available: boolean; blocked_reason: string;
   reimport_available?: boolean;
   items: {id: string; title: string; summary: string; compatible: boolean; reason: string;

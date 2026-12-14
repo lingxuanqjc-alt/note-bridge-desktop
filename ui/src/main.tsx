@@ -59,6 +59,7 @@ function MigrationPicker({preview,onClose,onConfirm}:{preview:MigrationPreview;o
     <div className="migration-picker">
       <p className="migration-scope">{sourceName} → {targetName}</p>
       <p className="muted">迁移本次读取的笔记。默认全选；取消选择的笔记不会迁移，源平台内容保持不变。如需读取云端的新改动，请取消后重新开始。</p>
+      {preview.partial&&<p className="selection-warning" role="status">来源未完整读取。列表只统计已读取的笔记，未读取的笔记不会迁移。请核对后点击“仅选兼容笔记”。</p>}
       {reimport&&<p className="selection-warning" role="status">本次在 vivo 新建所选笔记，已迁入的版本会保留。</p>}
       {!preview.write_available&&<p className="selection-warning" role="status">{preview.blocked_reason}</p>}
       <div className="selection-tools"><button className="secondary" onClick={()=>setSelected(new Set(preview.items.map(item=>item.id)))}>全选</button><button className="secondary" onClick={()=>setSelected(new Set(preview.items.filter(canSelect).map(item=>item.id)))}>仅选兼容笔记</button><span aria-live="polite">共 {preview.total} 条 · 已选 {selected.size} 条 · 本次不迁移 {preview.total-selected.size} 条</span></div>
